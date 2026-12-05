@@ -6,12 +6,12 @@ import (
 	"regexp"
 	"strings"
 
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/aziis98/pdf-fts/internal/database"
-	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 )
 
 var (
@@ -66,7 +66,7 @@ func New(db *database.DB, verbose bool) *UI {
 func (u *UI) HandleLiveSearchCommand() error {
 	model := u.initialLiveSearchModel()
 
-	program := tea.NewProgram(model, tea.WithAltScreen())
+	program := tea.NewProgram(model)
 	_, err := program.Run()
 	return err
 }
@@ -96,6 +96,7 @@ type liveSearchModel struct {
 	results             []fileResult
 	lastNonEmptyResults []fileResult
 	query               string
+	hasDarkBackground   bool
 }
 
 type searchResultsMsg struct {
@@ -111,13 +112,14 @@ func (u *UI) initialLiveSearchModel() liveSearchModel {
 	ti.Placeholder = "Search PDFs..."
 	ti.Focus()
 	ti.CharLimit = 156
-	ti.Width = 50 // Initial width, will be updated
+	ti.SetWidth(50) // Initial width, will be updated
 
 	s := spinner.New()
 	s.Spinner = spinner.Dot
 	s.Style = loadingTextStyle
 
-	vp := viewport.New(78, 10) // Initial size, will be updated
+	vp := viewport.New(viewport.WithWidth(78), viewport.WithHeight(10))
+	vp.SetHorizontalStep(0)
 	vp.Style = lipgloss.NewStyle().
 		BorderStyle(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color("62")).
@@ -133,30 +135,36 @@ func (u *UI) initialLiveSearchModel() liveSearchModel {
 		verbose:             u.verbose,
 		results:             []fileResult{},
 		lastNonEmptyResults: []fileResult{},
+		hasDarkBackground:   true,
 	}
 }
 
 func (m liveSearchModel) Init() tea.Cmd {
-	return tea.Batch(textinput.Blink, m.spinner.Tick)
+	return tea.Batch(textinput.Blink, m.spinner.Tick, tea.RequestBackgroundColor)
 }
 
 func (m liveSearchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
 	switch msg := msg.(type) {
+	case tea.BackgroundColorMsg:
+		m.hasDarkBackground = msg.IsDark()
+		m.textInput.SetStyles(textinput.DefaultStyles(m.hasDarkBackground))
+		m.viewport.SetContent(m.renderResults())
+
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		m.textInput.Width = msg.Width - 20 // Leave some margin
+		m.textInput.SetWidth(max(0, msg.Width-20))
 
 		// Update viewport size - reserve space for header, search box, and help
 		headerHeight := 4 // Header + search box + spacing
 		footerHeight := 2 // Help text
 		availableHeight := m.height - headerHeight - footerHeight
-		m.viewport.Width = msg.Width - 4
-		m.viewport.Height = max(5, availableHeight)
+		m.viewport.SetWidth(max(0, msg.Width-4))
+		m.viewport.SetHeight(max(5, availableHeight))
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "ctrl+c", "esc":
 			return m, tea.Quit
@@ -178,9 +186,6 @@ func (m liveSearchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "pgup":
 			// Page up
 			m.viewport.PageUp()
-		case "pgdn":
-			// Page down
-			m.viewport.PageDown()
 		}
 
 	case searchResultsMsg:
@@ -257,7 +262,7 @@ func (m liveSearchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
-func (m liveSearchModel) View() string {
+func (m liveSearchModel) View() tea.View {
 	// Search input
 	content := searchBoxStyle.Render(fmt.Sprintf("Search: %s", m.textInput.View())) + "\n"
 
@@ -281,13 +286,16 @@ func (m liveSearchModel) View() string {
 	// Help text
 	content += "\n\n" + helpStyle.Render("Press ctrl+c/esc to quit")
 
-	return docStyle.Render(content)
+	view := tea.NewView(docStyle.Render(content))
+	view.AltScreen = true
+	return view
 }
 
 func (m liveSearchModel) highlightMatches(snippet, queryTerm string) string {
+	lightDark := lipgloss.LightDark(m.hasDarkBackground)
 	highlightStyle := lipgloss.NewStyle().
-		Background(lipgloss.AdaptiveColor{Light: "7", Dark: "8"}).
-		Foreground(lipgloss.AdaptiveColor{Light: "0", Dark: "15"}).
+		Background(lightDark(lipgloss.White, lipgloss.BrightBlack)).
+		Foreground(lightDark(lipgloss.Black, lipgloss.BrightWhite)).
 		Bold(true)
 
 	// Handle SQLite FTS highlighting markers [HL] and [/HL]

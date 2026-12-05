@@ -3,12 +3,14 @@ package main
 import (
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
+	"charm.land/lipgloss/v2"
 	"github.com/aziis98/pdf-fts/internal/util"
-	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
 )
 
@@ -47,6 +49,16 @@ func runSearchCommand(queryTerm string, limit int) error {
 	if err != nil {
 		return fmt.Errorf("search query failed: %w", err)
 	}
+
+	hasDarkBackground := true
+	if len(searchResults) > 0 && term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
+		hasDarkBackground = lipgloss.HasDarkBackground(os.Stdin, os.Stdout)
+	}
+	lightDark := lipgloss.LightDark(hasDarkBackground)
+	highlightStyle := lipgloss.NewStyle().
+		Background(lightDark(lipgloss.White, lipgloss.BrightBlack)).
+		Foreground(lightDark(lipgloss.Black, lipgloss.BrightWhite)).
+		Bold(true)
 
 	// Define lipgloss styles
 	headerStyle := lipgloss.NewStyle().
@@ -105,7 +117,7 @@ func runSearchCommand(queryTerm string, limit int) error {
 		// Process and highlight snippet
 		snippet := strings.ReplaceAll(result.Snippet, "\n", " ")
 		snippet = spaceNormalizer.ReplaceAllString(snippet, " ")
-		highlightedSnippet := highlightMatches(snippet, queryTerm)
+		highlightedSnippet := highlightMatches(snippet, queryTerm, highlightStyle)
 
 		// Format snippet with page number
 		resultMap[result.Path].Pages = append(resultMap[result.Path].Pages,
@@ -123,7 +135,7 @@ func runSearchCommand(queryTerm string, limit int) error {
 	var resultsFound int
 
 	// Header
-	fmt.Println(headerStyle.Render("Search Results") + " for " + queryStyle.Render("'"+queryTerm+"'"))
+	lipgloss.Println(headerStyle.Render("Search Results") + " for " + queryStyle.Render("'"+queryTerm+"'"))
 
 	for _, fileResult := range groupedResults {
 		resultsFound++
@@ -156,14 +168,14 @@ func runSearchCommand(queryTerm string, limit int) error {
 
 	// Display all results
 	for _, result := range results {
-		fmt.Println(strings.TrimSpace(result))
+		lipgloss.Println(strings.TrimSpace(result))
 	}
 
 	// Summary
 	if resultsFound == 0 {
-		fmt.Println(noResultsStyle.Render("No results found."))
+		lipgloss.Println(noResultsStyle.Render("No results found."))
 	} else {
-		fmt.Println(countStyle.Render(fmt.Sprintf("Found %d result(s).", resultsFound)))
+		lipgloss.Println(countStyle.Render(fmt.Sprintf("Found %d result(s).", resultsFound)))
 	}
 	fmt.Println()
 
@@ -171,13 +183,7 @@ func runSearchCommand(queryTerm string, limit int) error {
 }
 
 // highlightMatches enhances the snippet by highlighting search terms
-func highlightMatches(snippet, queryTerm string) string {
-	// highlightColor := color.New(color.BgHiWhite, color.FgHiBlack, color.Bold)
-	highlightStyle := lipgloss.NewStyle().
-		Background(lipgloss.AdaptiveColor{Light: "7", Dark: "8"}).
-		Foreground(lipgloss.AdaptiveColor{Light: "0", Dark: "15"}).
-		Bold(true)
-
+func highlightMatches(snippet, queryTerm string, highlightStyle lipgloss.Style) string {
 	// Handle SQLite FTS highlighting markers [HL] and [/HL]
 	highlighted := regexp.MustCompile(`\[HL\](.*?)\[/HL\]`).ReplaceAllStringFunc(snippet, func(match string) string {
 		// Extract the text between the markers

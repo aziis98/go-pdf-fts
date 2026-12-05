@@ -1,13 +1,15 @@
 BINARY_NAME=pdf-fts
+BINARY_PATH=bin/$(BINARY_NAME)
 BUILD_TAGS=sqlite_fts5
 
 .PHONY: build
 build:
-	go build -tags $(BUILD_TAGS) -o $(BINARY_NAME) ./cmd/pdf-fts
+	mkdir -p $(dir $(BINARY_PATH))
+	go build -tags $(BUILD_TAGS) -o $(BINARY_PATH) ./cmd/pdf-fts
 
 .PHONY: clean
 clean:
-	rm -f $(BINARY_NAME)
+	rm -f $(BINARY_PATH)
 	go clean
 
 .PHONY: test
@@ -17,7 +19,7 @@ test:
 .PHONY: help
 help:
 	@echo "Available targets:"
-	@echo "  build      - Build the application with debug info"
+	@echo "  build      - Build $(BINARY_PATH) with debug info"
 	@echo "  clean      - Clean build artifacts"
 	@echo "  test       - Run tests"
 	@echo "  help       - Show this help message"

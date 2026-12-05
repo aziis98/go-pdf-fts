@@ -56,8 +56,18 @@ cd pdf-fts
 make build
 ```
 
-Note: The build uses the `sqlite_fts5` build tag to enable full-text search
-capabilities.
+The build writes the executable to `./bin/pdf-fts` and uses the `sqlite_fts5`
+build tag to enable full-text search.
+
+To install the executable into your Go bin directory, run this from the repository
+root with a C compiler available:
+
+```sh
+CGO_ENABLED=1 go install -tags sqlite_fts5 ./cmd/pdf-fts
+```
+
+A plain `go install` omits the FTS5 module and fails when the app opens its search
+database.
 
 ## Usage
 
@@ -136,7 +146,7 @@ store:
 
 ## Requirements
 
--   Go 1.24+ (for building from source)
+-   Go 1.26+ (for building from source)
 
 -   SQLite with FTS5 support (included in build)
 

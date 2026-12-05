@@ -1,9 +1,9 @@
 package main
 
 import (
+	tea "charm.land/bubbletea/v2"
 	"github.com/aziis98/pdf-fts/internal/ui"
 	"github.com/aziis98/pdf-fts/internal/util"
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 )
 
