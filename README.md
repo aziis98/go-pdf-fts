@@ -30,37 +30,18 @@ https://github.com/user-attachments/assets/ef317664-ed2d-4a50-89f4-3bf9f679c2c4
 
 ## Installation
 
-### ~~Quick Install~~
-
-Install the latest release automatically:
-
-```sh
-curl -sSL https://raw.githubusercontent.com/aziis98/go-pdf-fts/main/install.sh | bash
-```
-
-Or download and inspect the script first:
-
-```sh
-curl -sSL https://raw.githubusercontent.com/aziis98/go-pdf-fts/main/install.sh -o install.sh
-chmod +x install.sh
-./install.sh
-```
-
-### Build from Source
-
-Clone and build the project if you want to customize or contribute:
+Install from source with Go 1.26 or later, Make, and a C compiler.
 
 ```sh
 git clone https://github.com/aziis98/go-pdf-fts.git
-cd pdf-fts
-make build
+cd go-pdf-fts
+make install
 ```
 
-The build writes the executable to `./bin/pdf-fts` and uses the `sqlite_fts5`
-build tag to enable full-text search.
+`make install` writes `pdf-fts` to `GOBIN`, or to `$(go env GOPATH)/bin` if
+`GOBIN` is unset. Add that directory to your `PATH` to run the examples below.
 
-To install the executable into your Go bin directory, run this from the repository
-root with a C compiler available:
+If you prefer to run Go directly, use the same build tag as `make install`.
 
 ```sh
 CGO_ENABLED=1 go install -tags sqlite_fts5 ./cmd/pdf-fts
@@ -68,6 +49,9 @@ CGO_ENABLED=1 go install -tags sqlite_fts5 ./cmd/pdf-fts
 
 A plain `go install` omits the FTS5 module and fails when the app opens its search
 database.
+
+For a local build, run `make build` and use `./bin/pdf-fts` from the repository
+root.
 
 ## Usage
 
@@ -87,17 +71,14 @@ pdf-fts scan /path/to/pdfs --force
 
 ### Searching
 
-Search from the terminal with limited results:
+Search for up to 10 matching pages:
 
 ```sh
-pdf-fts search "query term" --limit 5
+pdf-fts search "query term" --limit 10
 ```
 
-Search with default settings:
-
-```sh
-pdf-fts search "query term"
-```
+The default limit is five pages. Results are grouped by PDF, so the number of
+files displayed can be smaller than the page limit.
 
 ### Interactive Search
 
@@ -141,18 +122,18 @@ pdf-fts scan /path/to/pdfs --verbose
 
 ## Database
 
-The tool creates a local SQLite database (`fts.db`) in the current directory to
-store:
+The CLI looks for `fts.db` in the current directory and then walks up its parent
+directories, using the nearest match. If no database exists, `scan` creates one
+in the current directory, even when you pass a different directory to scan.
+Run searches from the directory containing your index or one of its
+subdirectories.
 
--   PDF file metadata and hashes
-
--   Extracted text content per page
-
--   FTS5 search index
+The database stores PDF metadata and hashes, extracted text per page, and the
+FTS5 search index.
 
 ## Requirements
 
--   Go 1.26+ (for building from source)
+-   Go 1.26+, Make, and a C compiler for the source quickstart
 
 -   SQLite with FTS5 support (included in build)
 
@@ -163,8 +144,9 @@ store:
 ### Basic Workflow
 
 ```sh
-# Scan a directory of PDFs
-pdf-fts scan ~/Documents/papers
+# Create or update the index from your PDF library
+cd ~/Documents/papers
+pdf-fts scan
 
 # Search for specific terms
 pdf-fts search "machine learning" --limit 10
@@ -194,5 +176,3 @@ pdf-fts rebuild-fts --verbose
 -   `internal/ui/` - Interactive terminal UI components
 
 -   `scripts/` - Utility scripts for development and testing
-
-    -   `install.sh` - Installation script for end users
