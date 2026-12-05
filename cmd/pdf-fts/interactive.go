@@ -7,9 +7,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var liveCmd = &cobra.Command{
-	Use:   "live",
-	Short: "Interactive live search",
+var interactiveCmd = &cobra.Command{
+	Use:     "interactive",
+	Aliases: []string{"i", "live"},
+	Short:   "Interactive live search",
 	Long: util.Dedent(`
 		Start an interactive terminal UI for live searching through
 		indexed PDF content. Provides real-time search results as you type.
@@ -22,10 +23,15 @@ var liveCmd = &cobra.Command{
 		}
 
 		uiHandler := ui.New(db, cfg.Verbose)
-		return uiHandler.HandleLiveSearchCommand()
+		fullscreen, err := cmd.Flags().GetBool("fullscreen")
+		if err != nil {
+			return err
+		}
+		return uiHandler.HandleLiveSearchCommand(fullscreen)
 	},
 }
 
 func init() {
-	rootCmd.AddCommand(liveCmd)
+	rootCmd.AddCommand(interactiveCmd)
+	interactiveCmd.Flags().Bool("fullscreen", false, "use the alternate screen and wrap longer excerpts")
 }

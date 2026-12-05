@@ -239,6 +239,25 @@ func (db *DB) Search(queryTerm string, limit int) ([]SearchResult, error) {
 	return results, nil
 }
 
+// IndexedPaths returns the unique paths in the index, sorted by path.
+func (db *DB) IndexedPaths() ([]string, error) {
+	rows, err := db.Query("SELECT DISTINCT path FROM pdfs ORDER BY path")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var paths []string
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, err
+		}
+		paths = append(paths, path)
+	}
+	return paths, rows.Err()
+}
+
 // RebuildFTS drops and recreates the FTS index
 func (db *DB) RebuildFTS() error {
 	if db.verbose {

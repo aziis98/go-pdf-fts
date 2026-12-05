@@ -50,7 +50,7 @@ var rootCmd = &cobra.Command{
 			if err := cfg.FindOrCreateDBPath(); err != nil {
 				return fmt.Errorf("finding or creating database path: %w", err)
 			}
-		case "search", "live", "rebuild-fts":
+		case "search", "interactive", "rebuild-fts":
 			// These commands require an existing database
 			if err := cfg.FindExistingDBPath(); err != nil {
 				return fmt.Errorf("no database found - please run 'scan' first to create and populate the database")

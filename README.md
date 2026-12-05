@@ -18,7 +18,7 @@ https://github.com/user-attachments/assets/ef317664-ed2d-4a50-89f4-3bf9f679c2c4
 
     -   `search`: run ad-hoc queries with configurable result limits
 
-    -   `live`: interactive real-time search TUI
+    -   `interactive` (alias `i`): interactive real-time search TUI
 
     -   `rebuild-fts`: rebuild the full-text search index
 
@@ -101,11 +101,17 @@ pdf-fts search "query term"
 
 ### Interactive Search
 
-Start an interactive search UI with real-time results:
+Start a compact search in your current terminal screen:
 
 ```sh
-pdf-fts live
+pdf-fts interactive
 ```
+
+The inline view uses about 75% of the terminal height and places the strongest
+matches just above the search bar at the bottom. Use the arrow keys or Page Up
+and Page Down to scroll, and Esc to quit. For longer, wrapped excerpts and a
+search bar at the top, run `pdf-fts interactive --fullscreen`. Both modes list indexed
+files when the query is empty.
 
 ### Maintenance
 
@@ -164,7 +170,7 @@ pdf-fts scan ~/Documents/papers
 pdf-fts search "machine learning" --limit 10
 
 # Use interactive mode for exploratory search
-pdf-fts live
+pdf-fts interactive
 ```
 
 ### Advanced Usage

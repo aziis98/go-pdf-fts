@@ -2,8 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"path/filepath"
-	"regexp"
 	"strings"
 
 	"charm.land/bubbles/v2/spinner"
@@ -12,41 +10,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/aziis98/pdf-fts/internal/database"
+	"github.com/charmbracelet/x/ansi"
 )
 
-var (
-	spaceNormalizer = regexp.MustCompile(`\s+`)
-
-	// Lipgloss styles
-	docStyle = lipgloss.NewStyle().
-			Margin(1, 2, 0, 2)
-	titleStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("63")).
-			Bold(true)
-	filePathStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("240"))
-	snippetStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("250"))
-	highlightStyle = lipgloss.NewStyle().
-			Background(lipgloss.Color("220")).
-			Foreground(lipgloss.Color("0"))
-	helpStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("241"))
-	loadingTextStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("205"))
-	searchBoxStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("10")).
-			Bold(true).
-			Padding(0, 1)
-	separatorStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("3"))
-	countStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("10")).
-			Bold(true)
-	noResultsStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("9")).
-			Bold(true)
-)
+const searchLabel = "Search "
 
 // UI handles the interactive terminal user interface
 type UI struct {
@@ -63,8 +30,8 @@ func New(db *database.DB, verbose bool) *UI {
 }
 
 // HandleLiveSearchCommand starts the interactive live search interface
-func (u *UI) HandleLiveSearchCommand() error {
-	model := u.initialLiveSearchModel()
+func (u *UI) HandleLiveSearchCommand(fullscreen bool) error {
+	model := u.initialLiveSearchModel(fullscreen)
 
 	program := tea.NewProgram(model)
 	_, err := program.Run()
@@ -73,21 +40,13 @@ func (u *UI) HandleLiveSearchCommand() error {
 
 // --- Bubble Tea Model for Live Search ---
 
-type fileResult struct {
-	Path  string
-	Pages []pageResult
-}
-
-type pageResult struct {
-	PageNum int
-	Snippet string
-}
-
 type liveSearchModel struct {
 	textInput           textinput.Model
 	spinner             spinner.Model
 	viewport            viewport.Model
 	searching           bool
+	fullscreen          bool
+	quitting            bool
 	width               int
 	height              int
 	err                 error
@@ -95,6 +54,12 @@ type liveSearchModel struct {
 	verbose             bool
 	results             []fileResult
 	lastNonEmptyResults []fileResult
+	indexedFiles        []fileResult
+	indexLoaded         bool
+	indexErr            error
+	cards               string
+	viewportDirty       bool
+	viewportStatus      string
 	query               string
 	hasDarkBackground   bool
 }
@@ -105,78 +70,123 @@ type searchResultsMsg struct {
 	err     error
 }
 
-type searchErrorMsg struct{ err error }
+type indexedFilesMsg struct {
+	files []fileResult
+	err   error
+}
 
-func (u *UI) initialLiveSearchModel() liveSearchModel {
+func (u *UI) initialLiveSearchModel(fullscreen bool) liveSearchModel {
 	ti := textinput.New()
 	ti.Placeholder = "Search PDFs..."
 	ti.Focus()
 	ti.CharLimit = 156
-	ti.SetWidth(50) // Initial width, will be updated
 
 	s := spinner.New()
 	s.Spinner = spinner.Dot
-	s.Style = loadingTextStyle
-
-	vp := viewport.New(viewport.WithWidth(78), viewport.WithHeight(10))
+	vp := viewport.New()
 	vp.SetHorizontalStep(0)
-	vp.Style = lipgloss.NewStyle().
-		BorderStyle(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("62")).
-		PaddingRight(2)
+	if !fullscreen {
+		vp.KeyMap.Up.SetKeys("up")
+		vp.KeyMap.Down.SetKeys("down")
+		vp.KeyMap.PageUp.SetKeys("pgup")
+		vp.KeyMap.PageDown.SetKeys("pgdown")
+		vp.KeyMap.HalfPageUp.SetEnabled(false)
+		vp.KeyMap.HalfPageDown.SetEnabled(false)
+	}
 
-	return liveSearchModel{
-		width:               80,
+	model := liveSearchModel{
 		textInput:           ti,
 		spinner:             s,
 		viewport:            vp,
-		searching:           false,
+		fullscreen:          fullscreen,
 		db:                  u.db,
 		verbose:             u.verbose,
 		results:             []fileResult{},
 		lastNonEmptyResults: []fileResult{},
 		hasDarkBackground:   true,
 	}
+	model.resize(80, 24)
+	return model
+}
+
+func (m *liveSearchModel) resize(width, height int) {
+	m.width, m.height = max(1, width), max(1, height)
+	searchWidth := m.width - ansi.StringWidth(m.controls())
+	m.textInput.SetWidth(max(1, searchWidth-len(searchLabel)-ansi.StringWidth(m.textInput.Prompt)-2))
+	m.viewport.SetWidth(m.width)
+}
+
+func (m liveSearchModel) controls() string {
+	switch {
+	case m.width >= 42:
+		return "↑↓ scroll · Esc quit"
+	case m.width >= 25:
+		return "Esc quit"
+	default:
+		return ""
+	}
 }
 
 func (m liveSearchModel) Init() tea.Cmd {
-	return tea.Batch(textinput.Blink, m.spinner.Tick, tea.RequestBackgroundColor)
+	return tea.Batch(textinput.Blink, m.spinner.Tick, tea.RequestBackgroundColor, m.loadIndexedFiles)
+}
+
+func (m liveSearchModel) loadIndexedFiles() tea.Msg {
+	if m.db == nil {
+		return indexedFilesMsg{err: fmt.Errorf("database not initialized")}
+	}
+	paths, err := m.db.IndexedPaths()
+	if err != nil {
+		return indexedFilesMsg{err: err}
+	}
+	files := make([]fileResult, 0, len(paths))
+	for _, path := range paths {
+		files = append(files, fileResult{Path: path})
+	}
+	return indexedFilesMsg{files: files}
+}
+
+func (m liveSearchModel) browsingIndex() bool {
+	return strings.TrimSpace(m.textInput.Value()) == ""
 }
 
 func (m liveSearchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
+	var stickToBottom bool
 
 	switch msg := msg.(type) {
 	case tea.BackgroundColorMsg:
 		m.hasDarkBackground = msg.IsDark()
 		m.textInput.SetStyles(textinput.DefaultStyles(m.hasDarkBackground))
-		m.viewport.SetContent(m.renderResults())
+		m.refreshCards()
 
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
-		m.textInput.SetWidth(max(0, msg.Width-20))
+		stickToBottom = !m.fullscreen && !m.browsingIndex() && m.viewport.AtBottom()
+		m.resize(msg.Width, msg.Height)
+		m.refreshCards()
 
-		// Update viewport size - reserve space for header, search box, and help
-		headerHeight := 4 // Header + search box + spacing
-		footerHeight := 2 // Help text
-		availableHeight := m.height - headerHeight - footerHeight
-		m.viewport.SetWidth(max(0, msg.Width-4))
-		m.viewport.SetHeight(max(5, availableHeight))
+	case indexedFilesMsg:
+		m.indexedFiles, m.indexErr, m.indexLoaded = msg.files, msg.err, true
+		if m.browsingIndex() {
+			m.refreshCards()
+		}
 
 	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "ctrl+c", "esc":
+			m.quitting = true
 			return m, tea.Quit
 		case "enter":
 			// Handle item selection here if needed
 			return m, nil
 		case "up", "k":
-			// Let viewport handle scrolling
-			m.viewport.ScrollUp(1)
+			if m.fullscreen {
+				m.viewport.ScrollUp(1)
+			}
 		case "down", "j":
-			// Let viewport handle scrolling
-			m.viewport.ScrollDown(1)
+			if m.fullscreen {
+				m.viewport.ScrollDown(1)
+			}
 		case "home":
 			// Go to top
 			m.viewport.GotoTop()
@@ -184,18 +194,18 @@ func (m liveSearchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Go to bottom
 			m.viewport.GotoBottom()
 		case "pgup":
-			// Page up
-			m.viewport.PageUp()
+			if m.fullscreen {
+				m.viewport.PageUp()
+			}
 		}
 
 	case searchResultsMsg:
+		if msg.query != m.textInput.Value() {
+			return m, nil
+		}
 		m.searching = false
 		m.query = msg.query
-		if msg.err != nil {
-			m.err = msg.err
-		} else {
-			m.err = nil
-		}
+		m.err = msg.err
 
 		// Implement heuristic: keep last non-empty results if current search produces no results
 		if len(msg.results) > 0 {
@@ -211,22 +221,11 @@ func (m liveSearchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-		// Update viewport content and reset to top
-		m.viewport.SetContent(m.renderResults())
-		m.viewport.GotoTop()
-
-	case searchErrorMsg:
-		m.searching = false
-		m.err = msg.err
-		// On error, keep the last non-empty results if they exist
-		if len(m.lastNonEmptyResults) > 0 {
-			m.results = m.lastNonEmptyResults
-			m.viewport.SetContent(m.renderResults())
-		} else {
-			m.results = []fileResult{}
-			m.viewport.SetContent("")
+		m.refreshCards()
+		stickToBottom = !m.fullscreen
+		if m.fullscreen {
+			m.viewport.GotoTop()
 		}
-		m.viewport.GotoTop()
 	}
 
 	// Update text input
@@ -239,13 +238,17 @@ func (m liveSearchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	newValue := m.textInput.Value()
 	if oldValue != newValue {
 		if strings.TrimSpace(newValue) == "" {
-			// Force clear results when search bar is empty
-			m.results = []fileResult{}
-			m.lastNonEmptyResults = []fileResult{}
+			m.searching = false
+			m.results = nil
+			m.lastNonEmptyResults = nil
 			m.err = nil
-			m.viewport.SetContent("")
+			m.refreshCards()
 			m.viewport.GotoTop()
 		} else {
+			if strings.TrimSpace(oldValue) == "" {
+				m.refreshCards()
+				m.viewport.GotoTop()
+			}
 			m.searching = true
 			cmds = append(cmds, m.performSearchCmd(newValue))
 		}
@@ -256,83 +259,122 @@ func (m liveSearchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmds = append(cmds, cmd)
 
 	// Update viewport
+	m.updateViewport()
+	if stickToBottom {
+		m.viewport.GotoBottom()
+	}
 	m.viewport, cmd = m.viewport.Update(msg)
 	cmds = append(cmds, cmd)
 
 	return m, tea.Batch(cmds...)
 }
 
-func (m liveSearchModel) View() tea.View {
-	// Search input
-	content := searchBoxStyle.Render(fmt.Sprintf("Search: %s", m.textInput.View())) + "\n"
+func (m *liveSearchModel) refreshCards() {
+	m.cards = m.renderResults()
+	m.viewportDirty = true
+}
 
-	// Status and results
-	if m.searching {
-		content += m.spinner.View() + " Searching...\n"
-	} else if m.err != nil {
-		content += fmt.Sprintf(" Error: %v\n", m.err)
-	} else if len(m.results) == 0 && strings.TrimSpace(m.textInput.Value()) != "" {
-		content += helpStyle.Render(" No results found.") + "\n"
-	} else if len(m.results) > 0 {
-		totalResults := len(m.results)
-		content += helpStyle.Render(fmt.Sprintf(" Found %d result(s)", totalResults)) + "\n"
-	} else {
-		content += "\n"
+func (m *liveSearchModel) updateViewport() {
+	status := m.status()
+	if !m.viewportDirty && m.viewportStatus == status {
+		return
+	}
+	m.viewportDirty, m.viewportStatus = false, status
+	content := m.cards
+	if status != "" {
+		status = ansi.Truncate(status, m.width, "…")
+		if content == "" {
+			content = status
+		} else {
+			content = status + "\n" + content
+		}
 	}
 
-	// Always show viewport (it will be empty if no results)
-	content += m.viewport.View()
+	rows := 0
+	if content != "" {
+		rows = strings.Count(content, "\n") + 1
+	}
+	if m.fullscreen {
+		m.viewport.SetHeight(min(rows, m.height-1))
+	} else {
+		m.viewport.SetHeight(max(0, m.height*3/4-1))
+		if rows > 0 && rows < m.viewport.Height() {
+			content = strings.Repeat("\n", m.viewport.Height()-rows) + content
+		}
+	}
+	m.viewport.SetContent(content)
+}
 
-	// Help text
-	content += "\n\n" + helpStyle.Render("Press ctrl+c/esc to quit")
+func (m liveSearchModel) View() tea.View {
+	lightDark := lipgloss.LightDark(m.hasDarkBackground)
+	accent := lipgloss.NewStyle().Foreground(lightDark(lipgloss.Color("#23516d"), lipgloss.Color("#98c9e5")))
+	muted := lipgloss.NewStyle().Foreground(lightDark(lipgloss.Color("#4b5965"), lipgloss.Color("#b1bdc7")))
+	search := accent.Bold(true).Render(searchLabel) + m.textInput.View()
+	help := m.controls()
+	header := ansi.Truncate(search, m.width, "")
+	if help != "" {
+		searchWidth := m.width - ansi.StringWidth(help)
+		header = ansi.Truncate(search, searchWidth-1, "")
+		header += strings.Repeat(" ", searchWidth-ansi.StringWidth(header)) + muted.Render(help)
+	}
 
-	view := tea.NewView(docStyle.Render(content))
-	view.AltScreen = true
+	content := header
+	if m.viewport.Height() > 0 {
+		if m.fullscreen {
+			content += "\n" + m.viewport.View()
+		} else {
+			content = m.viewport.View() + "\n" + header
+		}
+	}
+	if !m.fullscreen && m.quitting {
+		// Bubble Tea clears from the last row before handing back the terminal.
+		content += "\n "
+	}
+	view := tea.NewView(content)
+	view.AltScreen = m.fullscreen
 	return view
 }
 
-func (m liveSearchModel) highlightMatches(snippet, queryTerm string) string {
-	lightDark := lipgloss.LightDark(m.hasDarkBackground)
-	highlightStyle := lipgloss.NewStyle().
-		Background(lightDark(lipgloss.White, lipgloss.BrightBlack)).
-		Foreground(lightDark(lipgloss.Black, lipgloss.BrightWhite)).
-		Bold(true)
-
-	// Handle SQLite FTS highlighting markers [HL] and [/HL]
-	highlighted := regexp.MustCompile(`\[HL\](.*?)\[/HL\]`).ReplaceAllStringFunc(snippet, func(match string) string {
-		text := regexp.MustCompile(`\[HL\](.*?)\[/HL\]`).FindStringSubmatch(match)
-		if len(text) > 1 {
-			return highlightStyle.Render(text[1])
-		}
-		return match
-	})
-
-	// If no FTS markers, try to highlight the query term manually
-	if highlighted == snippet && queryTerm != "" {
-		words := strings.Fields(strings.ToLower(queryTerm))
-		for _, word := range words {
-			if len(word) > 2 {
-				re := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(word) + `\b`)
-				highlighted = re.ReplaceAllStringFunc(highlighted, func(match string) string {
-					return highlightStyle.Render(match)
-				})
-			}
+func (m liveSearchModel) status() string {
+	if m.browsingIndex() {
+		switch {
+		case !m.indexLoaded:
+			return m.spinner.View() + " Loading indexed files..."
+		case m.indexErr != nil:
+			return "Could not list indexed files: " + singleLine(m.indexErr.Error())
+		case len(m.indexedFiles) == 0:
+			return "No indexed files."
+		case len(m.indexedFiles) == 1:
+			return "1 indexed file"
+		default:
+			return fmt.Sprintf("%d indexed files", len(m.indexedFiles))
 		}
 	}
-
-	return highlighted
+	if m.searching {
+		return m.spinner.View() + " Searching..."
+	}
+	if m.err != nil {
+		return "Error: " + singleLine(m.err.Error())
+	}
+	if len(m.results) > 0 {
+		if len(m.results) == 1 {
+			return "1 matching file"
+		}
+		return fmt.Sprintf("%d matching files", len(m.results))
+	}
+	if strings.TrimSpace(m.textInput.Value()) != "" {
+		return "No results found."
+	}
+	return ""
 }
 
 func (m liveSearchModel) performSearchCmd(queryTerm string) tea.Cmd {
 	return func() tea.Msg {
 		if m.db == nil {
-			return searchErrorMsg{err: fmt.Errorf("database not initialized")}
+			return searchResultsMsg{query: queryTerm, err: fmt.Errorf("database not initialized")}
 		}
 		results, err := m.queryDBForLiveSearch(queryTerm, 10)
-		if err != nil {
-			return searchErrorMsg{err: err}
-		}
-		return searchResultsMsg{results: results, query: queryTerm}
+		return searchResultsMsg{results: results, query: queryTerm, err: err}
 	}
 }
 
@@ -346,108 +388,12 @@ func (m liveSearchModel) queryDBForLiveSearch(queryTerm string, limit int) ([]fi
 		return nil, fmt.Errorf("search query failed: %w", err)
 	}
 
-	// Group results by file path while maintaining order
-	resultMap := make(map[string]*fileResult)
-	var groupedResults []fileResult
-
-	for _, result := range searchResults {
-		if _, exists := resultMap[result.Path]; !exists {
-			fileRes := fileResult{Path: result.Path, Pages: []pageResult{}}
-			groupedResults = append(groupedResults, fileRes)
-			resultMap[result.Path] = &groupedResults[len(groupedResults)-1]
-		}
-
-		pageRes := pageResult{
-			PageNum: result.PageNum,
-			Snippet: result.Snippet,
-		}
-		resultMap[result.Path].Pages = append(resultMap[result.Path].Pages, pageRes)
-	}
-
-	return groupedResults, nil
+	return groupResults(searchResults), nil
 }
 
 func (m liveSearchModel) renderResults() string {
-	if len(m.results) == 0 {
-		return ""
+	if m.browsingIndex() {
+		return renderFileCards(m.indexedFiles, "", m.viewport.Width(), m.hasDarkBackground, !m.fullscreen)
 	}
-
-	fileStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("3")).
-		Bold(true)
-
-	pathStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("240")).
-		Italic(true)
-
-	pageStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("12")).
-		Bold(true)
-
-	// First pass: accumulate all result contents
-	var resultContents []string
-	maxWidth := 0
-
-	for _, fileResult := range m.results {
-		// Format filename
-		base := filepath.Base(fileResult.Path)
-		maxBaseLen := 82
-		if len(base) > maxBaseLen {
-			base = base[:maxBaseLen-3] + "..."
-		}
-
-		baseWithPath := fmt.Sprintf("%s\n%s",
-			fileStyle.Render(base),
-			pathStyle.Render(filepath.Dir(fileResult.Path)+"/"))
-
-		// Combine page snippets
-		var pageSnippets []string
-		for _, page := range fileResult.Pages {
-			snippet := strings.ReplaceAll(page.Snippet, "\n", " ")
-			snippet = spaceNormalizer.ReplaceAllString(snippet, " ")
-			highlightedSnippet := m.highlightMatches(snippet, m.query)
-
-			// Format snippet with page number using JoinHorizontal like search.go
-			formattedSnippet := lipgloss.JoinHorizontal(lipgloss.Left,
-				pageStyle.Render(fmt.Sprintf("p.%d", page.PageNum)),
-				" ",
-				lipgloss.NewStyle().
-					Width(90).
-					Render(highlightedSnippet),
-			)
-			pageSnippets = append(pageSnippets, formattedSnippet)
-		}
-
-		combinedSnippets := strings.Join(pageSnippets, "\n\n")
-
-		resultContent := lipgloss.JoinVertical(
-			lipgloss.Left,
-			baseWithPath,
-			snippetStyle.Render(combinedSnippets),
-		)
-
-		resultContents = append(resultContents, resultContent)
-
-		// Calculate width of this result content
-		contentWidth := lipgloss.Width(resultContent)
-		if contentWidth > maxWidth {
-			maxWidth = contentWidth
-		}
-	}
-
-	// Second pass: render all results with consistent box width
-	var content strings.Builder
-	resultBox := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("3")).
-		Padding(0, 1).
-		Width(maxWidth + 2) // Add padding for border
-
-	for _, resultContent := range resultContents {
-		content.WriteString(resultBox.Render(resultContent) + "\n")
-	}
-
-	return lipgloss.NewStyle().
-		Padding(0, 1).
-		Render(content.String())
+	return renderFileCards(m.results, m.query, m.viewport.Width(), m.hasDarkBackground, !m.fullscreen)
 }
