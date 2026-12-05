@@ -7,6 +7,10 @@ build:
 	mkdir -p $(dir $(BINARY_PATH))
 	go build -tags $(BUILD_TAGS) -o $(BINARY_PATH) ./cmd/pdf-fts
 
+.PHONY: install
+install:
+	CGO_ENABLED=1 go install -tags $(BUILD_TAGS) ./cmd/pdf-fts
+
 .PHONY: clean
 clean:
 	rm -f $(BINARY_PATH)
